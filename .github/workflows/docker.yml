@@ -2,10 +2,6 @@
 name: Build and Publish ARM64 Docker Image
 
 on:
-  push:
-    branches:
-      - arm64-deploy
-
   workflow_dispatch:
     inputs:
       publish_release:
@@ -24,7 +20,7 @@ env:
 
 jobs:
   build-and-push:
-    name: Build, Push and Export ARM64 Image
+    name: Build and Push ARM64 Docker Image
     runs-on: ubuntu-latest
 
     steps:
@@ -53,49 +49,17 @@ jobs:
             type=raw,value=latest
             type=sha,prefix=sha-
 
-      - name: Build ARM64 Docker archive
+      - name: Build and Push ARM64 Docker Image
         uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
           platforms: linux/arm64
-          push: false
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=docker,dest=/tmp/ysp-eva-arm64.tar
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-      - name: Load Docker image
-        run: docker load -i /tmp/ysp-eva-arm64.tar
-
-      - name: Push images to GHCR
-        env:
-          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
-        run: |
-          while IFS= read -r tag; do
-            if [ -n "$tag" ]; then
-              docker image inspect "$tag" >/dev/null
-              docker push "$tag"
-            fi
-          done <<< "$IMAGE_TAGS"
-
-      - name: Export compressed Docker image
-        env:
-          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
-        run: |
-          mapfile -t tags <<< "$IMAGE_TAGS"
-          docker save "${tags[@]}" | gzip -1 > ysp-eva-arm64.tar.gz
-          gzip -t ysp-eva-arm64.tar.gz
-          ls -lh ysp-eva-arm64.tar.gz
-
-      - name: Upload ARM64 Docker archive
-        uses: actions/upload-artifact@v4
-        with:
-          name: ysp-eva-arm64
-          path: ysp-eva-arm64.tar.gz
-          if-no-files-found: error
-          retention-days: 30
 
   publish-release:
     name: Publish GitHub Release
@@ -111,13 +75,7 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v6
         with:
-          ref: arm64-deploy
-
-      - name: Download ARM64 Docker archive
-        uses: actions/download-artifact@v4
-        with:
-          name: ysp-eva-arm64
-          path: dist
+          ref: ${{ github.sha }}
 
       - name: Generate release date
         id: version
@@ -155,7 +113,6 @@ jobs:
             - HTTP port: 8768
             - Node.js engine port: 18788
 
-            Docker archive: ysp-eva-arm64.tar.gz
-          files: dist/ysp-eva-arm64.tar.gz
+            Docker image: ghcr.io/1dok/ysp-eva:latest
           generate_release_notes: true
           make_latest: true
