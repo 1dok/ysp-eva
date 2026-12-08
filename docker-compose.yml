@@ -17,12 +17,8 @@ services:
       - YSP_ENGINE_PORT=18788
       - HOST=127.0.0.1
       - YSP_LINKS_PER_DEVICE=4
-
-      # 换台防抖：默认 10 秒，0 为关闭
-      # - YSP_ZAP_DEBOUNCE=10
-
-      # 限制使用设备协议的 4K/8K 频道数量
-      # - YSP_ONLY_4K_DEVICE=1
+      - YSP_ZAP_DEBOUNCE=10
+      - YSP_ONLY_4K_DEVICE=1
 
     logging:
       driver: json-file
