@@ -20,9 +20,8 @@ env:
 
 jobs:
   build-and-push:
-    name: Build and Push ARM64 Docker Image
+    name: Build, Push and Export ARM64 Image
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
@@ -49,17 +48,49 @@ jobs:
             type=raw,value=latest
             type=sha,prefix=sha-
 
-      - name: Build and Push ARM64 Docker Image
+      - name: Build ARM64 Docker archive
         uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
           platforms: linux/arm64
-          push: true
+          push: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=docker,dest=/tmp/ysp-eva-arm64.tar
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Load Docker image
+        run: docker load -i /tmp/ysp-eva-arm64.tar
+
+      - name: Push images to GHCR
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          while IFS= read -r tag; do
+            if [ -n "$tag" ]; then
+              docker image inspect "$tag" >/dev/null
+              docker push "$tag"
+            fi
+          done <<< "$IMAGE_TAGS"
+
+      - name: Export compressed Docker image
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          mapfile -t tags <<< "$IMAGE_TAGS"
+          docker save "${tags[@]}" | gzip -1 > ysp-eva-arm64.tar.gz
+          gzip -t ysp-eva-arm64.tar.gz
+          ls -lh ysp-eva-arm64.tar.gz
+
+      - name: Upload ARM64 Docker archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ysp-eva-arm64
+          path: ysp-eva-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 30
 
   publish-release:
     name: Publish GitHub Release
@@ -75,7 +106,13 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.sha }}
+          ref: arm64-deploy
+
+      - name: Download ARM64 Docker archive
+        uses: actions/download-artifact@v4
+        with:
+          name: ysp-eva-arm64
+          path: dist
 
       - name: Generate release date
         id: version
@@ -85,7 +122,6 @@ jobs:
       - name: Check release tag
         run: |
           TAG="arm64-${{ steps.version.outputs.date }}"
-
           if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
             echo "Error: Tag $TAG already exists."
             echo "Please check the existing Release before publishing again."
@@ -106,13 +142,13 @@ jobs:
           name: ysp-eva ARM64 ${{ steps.version.outputs.date }}
           body: |
             ## ysp-eva ARM64 Docker Image
-
             - Architecture: linux/arm64
             - Source branch: arm64-deploy
             - Source commit: ${{ github.sha }}
             - HTTP port: 8768
             - Node.js engine port: 18788
 
-            Docker image: ghcr.io/1dok/ysp-eva:latest
+            Docker archive: ysp-eva-arm64.tar.gz
+          files: dist/ysp-eva-arm64.tar.gz
           generate_release_notes: true
           make_latest: true
