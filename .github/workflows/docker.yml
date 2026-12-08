@@ -108,6 +108,11 @@ jobs:
       contents: write
 
     steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          ref: arm64-deploy
+
       - name: Download ARM64 Docker archive
         uses: actions/download-artifact@v4
         with:
@@ -120,14 +125,19 @@ jobs:
           echo "date=$(TZ=Asia/Shanghai date +'%Y%m%d')" >> "$GITHUB_OUTPUT"
 
       - name: Check release tag
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="arm64-${{ steps.version.outputs.date }}"
+
           if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
             echo "Error: Tag $TAG already exists."
             echo "Please check the existing Release before publishing again."
             exit 1
+          else
+            STATUS=$?
+            if [ "$STATUS" -ne 2 ]; then
+              echo "Error: Unable to check the remote Git tag."
+              exit "$STATUS"
+            fi
           fi
 
       - name: Publish GitHub Release
