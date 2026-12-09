@@ -1,29 +1,30 @@
 
-name: Build and Publish ARM64 Docker Image
+name: Multi-Arch Docker Build
 
 on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Publish this build as a GitHub Release'
+        description: 'Publish GitHub Release'
         required: true
-        default: false
         type: boolean
-
-permissions:
-  contents: read
-  packages: write
+        default: false
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: 1dok/ysp-eva
 
 jobs:
-  build-and-push:
-    name: Build, Push and Export ARM64 Image
+  build:
+    name: Build Multi-Arch Images
     runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      packages: write
+
     steps:
-      - name: Checkout source
+      - name: Checkout
         uses: actions/checkout@v6
 
       - name: Set up QEMU
@@ -32,123 +33,165 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Log in to GitHub Container Registry
+      - name: Log in to GHCR
         uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Generate image tags
+      - name: Docker Metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=latest
-            type=sha,prefix=sha-
+            type=raw,value=arm64-latest
+            type=sha,prefix=arm64-sha-
 
-      - name: Build ARM64 Docker archive
+      # Build and push a real multi-platform manifest to GHCR.
+      - name: Build and Push Multi-Arch Image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=ysp-eva-multiarch
+          cache-to: type=gha,mode=max,scope=ysp-eva-multiarch
+
+      # Build an independent AMD64 image archive.
+      - name: Build AMD64 Archive Image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: false
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:arm64-latest-amd64
+          outputs: type=docker,dest=/tmp/ysp-eva-amd64.tar
+          cache-from: type=gha,scope=ysp-eva-amd64
+          cache-to: type=gha,mode=max,scope=ysp-eva-amd64
+
+      # Build an independent ARM64 image archive.
+      - name: Build ARM64 Archive Image
         uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
           platforms: linux/arm64
           push: false
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:arm64-latest-arm64
           outputs: type=docker,dest=/tmp/ysp-eva-arm64.tar
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=ysp-eva-arm64
+          cache-to: type=gha,mode=max,scope=ysp-eva-arm64
 
-      - name: Load Docker image
-        run: docker load -i /tmp/ysp-eva-arm64.tar
-
-      - name: Push images to GHCR
-        env:
-          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+      # Load both independent images into the local Docker engine.
+      - name: Load Docker Images
         run: |
-          while IFS= read -r tag; do
-            if [ -n "$tag" ]; then
-              docker image inspect "$tag" >/dev/null
-              docker push "$tag"
-            fi
-          done <<< "$IMAGE_TAGS"
+          docker load -i /tmp/ysp-eva-amd64.tar
+          docker load -i /tmp/ysp-eva-arm64.tar
 
-      - name: Export compressed Docker image
-        env:
-          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+      # Verify the actual architecture of each image.
+      - name: Verify Image Architectures
         run: |
-          mapfile -t tags <<< "$IMAGE_TAGS"
-          docker save "${tags[@]}" | gzip -1 > ysp-eva-arm64.tar.gz
-          gzip -t ysp-eva-arm64.tar.gz
-          ls -lh ysp-eva-arm64.tar.gz
+          AMD64_ARCH=$(docker image inspect \
+            "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:arm64-latest-amd64" \
+            --format '{{.Os}}/{{.Architecture}}')
 
-      - name: Upload ARM64 Docker archive
+          ARM64_ARCH=$(docker image inspect \
+            "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:arm64-latest-arm64" \
+            --format '{{.Os}}/{{.Architecture}}')
+
+          echo "AMD64 image: $AMD64_ARCH"
+          echo "ARM64 image: $ARM64_ARCH"
+
+          test "$AMD64_ARCH" = "linux/amd64"
+          test "$ARM64_ARCH" = "linux/arm64"
+
+      # Save both images into one compressed archive.
+      - name: Create Multi-Arch TAR.GZ
+        run: |
+          docker save \
+            "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:arm64-latest-amd64" \
+            "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:arm64-latest-arm64" \
+            -o /tmp/ysp-eva-multiarch.tar
+
+          gzip -c /tmp/ysp-eva-multiarch.tar \
+            > ysp-eva-multiarch.tar.gz
+
+          gzip -t ysp-eva-multiarch.tar.gz
+          ls -lh ysp-eva-multiarch.tar.gz
+
+      # Upload the archive as a GitHub Actions Artifact.
+      - name: Upload Actions Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ysp-eva-arm64
-          path: ysp-eva-arm64.tar.gz
+          name: ysp-eva-multiarch
+          path: ysp-eva-multiarch.tar.gz
           if-no-files-found: error
           retention-days: 30
 
-  publish-release:
+  release:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
-    needs: build-and-push
+    needs: build
 
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
 
     permissions:
       contents: write
 
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v6
-        with:
-          ref: arm64-deploy
-
-      - name: Download ARM64 Docker archive
+      - name: Download Actions Artifact
         uses: actions/download-artifact@v4
         with:
-          name: ysp-eva-arm64
-          path: dist
+          name: ysp-eva-multiarch
+          path: ./release
 
-      - name: Generate release date
-        id: version
+      - name: Generate Release Tag
+        id: release_tag
         run: |
-          echo "date=$(TZ=Asia/Shanghai date +'%Y%m%d')" >> "$GITHUB_OUTPUT"
+          DATE=$(TZ=Asia/Shanghai date +'%Y%m%d')
+          TAG="multiarch-${DATE}"
 
-      - name: Check release tag
-        run: |
-          TAG="arm64-${{ steps.version.outputs.date }}"
-          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-            echo "Error: Tag $TAG already exists."
-            echo "Please check the existing Release before publishing again."
+          if git ls-remote --tags \
+            "https://github.com/${GITHUB_REPOSITORY}.git" \
+            "refs/tags/${TAG}" | grep -q .; then
+            echo "Release tag already exists: ${TAG}"
             exit 1
-          else
-            STATUS=$?
-            if [ "$STATUS" -ne 2 ]; then
-              echo "Error: Unable to check the remote Git tag."
-              exit "$STATUS"
-            fi
           fi
 
-      - name: Publish GitHub Release
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "date=${DATE}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: arm64-${{ steps.version.outputs.date }}
+          tag_name: ${{ steps.release_tag.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: ysp-eva ARM64 ${{ steps.version.outputs.date }}
+          name: ysp-eva Multi-Arch ${{ steps.release_tag.outputs.date }}
           body: |
-            ## ysp-eva ARM64 Docker Image
-            - Architecture: linux/arm64
-            - Source branch: arm64-deploy
-            - Source commit: ${{ github.sha }}
-            - HTTP port: 8768
-            - Node.js engine port: 18788
+            ## ysp-eva Multi-Arch Docker Build
 
-            Docker archive: ysp-eva-arm64.tar.gz
-          files: dist/ysp-eva-arm64.tar.gz
-          generate_release_notes: true
+            Architectures:
+            - linux/amd64
+            - linux/arm64
+
+            ### Docker Image
+            GHCR:
+            `${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:arm64-latest`
+
+            ### Offline Docker Archive
+            `ysp-eva-multiarch.tar.gz`
+
+            The archive contains two independent Docker images:
+            - AMD64: `arm64-latest-amd64`
+            - ARM64: `arm64-latest-arm64`
+
+            Both images have been checked for their target architectures.
+          files: ./release/ysp-eva-multiarch.tar.gz
+          fail_on_unmatched_files: true
           make_latest: true
